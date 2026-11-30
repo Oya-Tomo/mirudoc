@@ -38,7 +38,7 @@ impl Document for TypstDocument {
         })
     }
 
-    fn arrange(&mut self, canvas: Canvas) -> &[Sheet] {
+    fn arrange(&mut self, canvas: Canvas) -> Result<&[Sheet], Failure> {
         let pages = self
             .typeset
             .as_ref()
@@ -55,7 +55,7 @@ impl Document for TypstDocument {
                 }
             })
             .collect();
-        &self.sheets
+        Ok(&self.sheets)
     }
 
     fn paint(&self, sheet: usize) -> RgbaImage {

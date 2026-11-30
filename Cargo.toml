@@ -9,10 +9,14 @@ clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
 hayro = "0.7"            # must resolve to the same version typst uses
 image = { version = "0.25", default-features = false }
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 ratatui-image = { version = "=12.0.0-rc.2", default-features = false, features = ["crossterm"] }
 serde = { version = "1", features = ["derive"] }
+terminal-colorsaurus = "1"
 toml = "0.8"
+tylax = { version = "0.3", default-features = false }
 typst = "0.15.1"
 typst-kit = { version = "0.15.1", default-features = false, features = [
   "datetime", "embedded-fonts", "scan-fonts", "system-downloader",

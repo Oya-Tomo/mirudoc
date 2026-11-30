@@ -1,0 +1,16 @@
+background = "#eff1f5"
+text = "#4c4f69"
+muted = "#6c6f85"
+heading = "#4c4f69"
+link = "#1e66f5"
+border = "#bcc0cc"
+code_background = "#e6e9ef"
+code_text = "#4c4f69"
+
+[syntax]
+comment = "#7c7f93"
+keyword = "#8839ef"
+string = "#40a02b"
+number = "#fe640b"
+function = "#1e66f5"
+type = "#df8e1d"

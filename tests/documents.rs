@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mirudoc::config::{PdfConfig, TypstConfig};
+use mirudoc::config::{Appearance, MarkdownConfig, PdfConfig, TypstConfig};
+use mirudoc::document::markdown::MarkdownDocument;
 use mirudoc::document::pdf::PdfDocument;
 use mirudoc::document::typst::TypstDocument;
 use mirudoc::document::{Canvas, CellSize, Document, Sheet, Zoom};
@@ -34,7 +35,10 @@ fn check_two_sheets(document: &mut dyn Document) {
     let loaded = document.refresh().expect("the fixture is valid");
     assert_eq!(loaded.warnings, 0);
 
-    let sheets: Vec<Sheet> = document.arrange(canvas(800, 100)).to_vec();
+    let sheets: Vec<Sheet> = document
+        .arrange(canvas(800, 100))
+        .expect("arranging never fails")
+        .to_vec();
     assert_eq!(sheets.len(), 2);
     for (index, sheet) in sheets.iter().enumerate() {
         assert_eq!(sheet.size.width, 800);
@@ -45,9 +49,15 @@ fn check_two_sheets(document: &mut dyn Document) {
         );
     }
 
-    let again = document.arrange(canvas(800, 100)).to_vec();
+    let again = document
+        .arrange(canvas(800, 100))
+        .expect("arranging never fails")
+        .to_vec();
     assert_eq!(again, sheets);
-    let zoomed = document.arrange(canvas(800, 50)).to_vec();
+    let zoomed = document
+        .arrange(canvas(800, 50))
+        .expect("arranging never fails")
+        .to_vec();
     for (zoomed, sheet) in zoomed.iter().zip(&sheets) {
         assert_ne!(zoomed.fingerprint, sheet.fingerprint);
     }
@@ -57,7 +67,12 @@ fn check_two_sheets(document: &mut dyn Document) {
 fn typst_document_produces_one_sheet_per_page() {
     let mut document =
         TypstDocument::open(&fixture("hello.typ"), &typst_config()).expect("the fixture exists");
-    assert!(document.arrange(canvas(800, 100)).is_empty());
+    assert!(
+        document
+            .arrange(canvas(800, 100))
+            .expect("arranging never fails")
+            .is_empty()
+    );
     check_two_sheets(&mut document);
     assert!(
         document
@@ -88,7 +103,12 @@ fn typst_errors_name_the_line_and_column() {
 fn pdf_document_produces_one_sheet_per_page() {
     let mut document = PdfDocument::open(&fixture("hello.pdf"), &PdfConfig::default())
         .expect("the fixture exists");
-    assert!(document.arrange(canvas(800, 100)).is_empty());
+    assert!(
+        document
+            .arrange(canvas(800, 100))
+            .expect("arranging never fails")
+            .is_empty()
+    );
     check_two_sheets(&mut document);
     assert_eq!(document.watched(), [fixture("hello.pdf")]);
 }
@@ -97,4 +117,238 @@ fn pdf_document_produces_one_sheet_per_page() {
 fn opening_a_missing_file_fails() {
     assert!(TypstDocument::open(Path::new("no-such-file.typ"), &typst_config()).is_err());
     assert!(PdfDocument::open(Path::new("no-such-file.pdf"), &PdfConfig::default()).is_err());
+}
+
+fn markdown_config(theme: &str) -> MarkdownConfig {
+    MarkdownConfig {
+        theme: theme.to_owned(),
+        ..MarkdownConfig::default()
+    }
+}
+
+fn open_markdown(path: &Path, theme: &str) -> MarkdownDocument {
+    MarkdownDocument::open(path, &markdown_config(theme), &typst_config(), || {
+        Appearance::Light
+    })
+    .expect("the file exists")
+}
+
+fn arrange(document: &mut dyn Document, canvas: Canvas) -> Vec<Sheet> {
+    match document.arrange(canvas) {
+        Ok(sheets) => sheets.to_vec(),
+        Err(failure) => panic!("{}", failure.message),
+    }
+}
+
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mirudoc-{name}-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("the temp dir is writable");
+    dir
+}
+
+fn render_markdown(name: &str, markdown: &str) -> Vec<Sheet> {
+    let dir = scratch_dir(name);
+    let path = dir.join("document.md");
+    fs::write(&path, markdown).expect("the temp dir is writable");
+    let mut document = open_markdown(&path, "github-light");
+    let loaded = document.refresh();
+    let sheets = loaded.map(|_| arrange(&mut document, canvas(800, 100)));
+    fs::remove_dir_all(&dir).expect("the temp dir was just created");
+    match sheets {
+        Ok(sheets) => sheets,
+        Err(failure) => panic!("{}", failure.message),
+    }
+}
+
+fn long_markdown(last: &str) -> String {
+    let paragraph = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod \
+                     tempor incididunt ut labore et dolore magna aliqua. ";
+    let mut markdown = String::from("# Long document\n\n");
+    for index in 0..60 {
+        markdown.push_str(&format!("{index}. {}\n\n", paragraph.repeat(3)));
+    }
+    markdown.push_str(last);
+    markdown.push('\n');
+    markdown
+}
+
+#[test]
+fn markdown_document_splits_into_sheets_that_paint_at_their_size() {
+    let mut document = open_markdown(&fixture("sample.md"), "github-light");
+    assert!(arrange(&mut document, canvas(800, 100)).is_empty());
+    document.refresh().expect("the fixture is readable");
+    let sheets = arrange(&mut document, canvas(800, 100));
+    assert!(sheets.len() > 1, "{} sheets", sheets.len());
+    for (index, sheet) in sheets.iter().enumerate() {
+        assert_eq!(sheet.size.width, 800);
+        let image = document.paint(index);
+        assert_eq!(
+            (image.width(), image.height()),
+            (sheet.size.width, sheet.size.height)
+        );
+    }
+    assert_eq!(arrange(&mut document, canvas(800, 100)), sheets);
+    let narrow = arrange(&mut document, canvas(320, 100));
+    assert!(narrow.len() > sheets.len());
+    assert!(narrow.iter().all(|sheet| sheet.size.width == 320));
+    let watched = document.watched();
+    assert!(watched.iter().any(|path| path.ends_with("sample.md")));
+    assert!(watched.iter().any(|path| path.ends_with("pixel.png")));
+    assert!(watched.iter().any(|path| path.ends_with("broken.png")));
+}
+
+#[test]
+fn markdown_sheets_are_cut_from_one_page_without_gaps() {
+    let mut document = open_markdown(&fixture("sample.md"), "github-light");
+    document.refresh().expect("the fixture is readable");
+    let sheets = arrange(&mut document, canvas(805, 100));
+    let (last, full) = sheets.split_last().expect("there is at least one sheet");
+    assert!(full.iter().all(|sheet| sheet.size.height == 40 * 16));
+    assert!(last.size.height <= 40 * 16);
+    assert!(sheets.iter().all(|sheet| sheet.size.width == 800));
+}
+
+#[test]
+fn editing_the_end_keeps_the_first_sheet_fingerprint() {
+    let dir = scratch_dir("edit");
+    let path = dir.join("long.md");
+    fs::write(&path, long_markdown("The original ending.")).expect("writable");
+    let mut document = open_markdown(&path, "github-light");
+    document.refresh().expect("the file is readable");
+    let before = arrange(&mut document, canvas(800, 100));
+    fs::write(&path, long_markdown("A different ending.")).expect("writable");
+    document.refresh().expect("the file is readable");
+    let after = arrange(&mut document, canvas(800, 100));
+    fs::remove_dir_all(&dir).expect("the temp dir was just created");
+    assert!(before.len() > 2);
+    assert_eq!(before[0].fingerprint, after[0].fingerprint);
+    assert_ne!(
+        before.last().map(|sheet| sheet.fingerprint),
+        after.last().map(|sheet| sheet.fingerprint)
+    );
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_previous_content() {
+    let dir = scratch_dir("vanish");
+    let path = dir.join("gone.md");
+    fs::write(&path, "# Title\n\nBody.\n").expect("writable");
+    let mut document = open_markdown(&path, "github-light");
+    document.refresh().expect("the file is readable");
+    let sheets = arrange(&mut document, canvas(800, 100));
+    fs::remove_dir_all(&dir).expect("the temp dir was just created");
+    let failure = document.refresh().expect_err("the file is gone");
+    assert!(failure.message.contains("gone.md"), "{}", failure.message);
+    assert_eq!(arrange(&mut document, canvas(800, 100)), sheets);
+}
+
+#[test]
+fn every_bundled_theme_compiles() {
+    for theme in [
+        "github-light",
+        "github-dark",
+        "catppuccin-latte",
+        "catppuccin-mocha",
+        "solarized-light",
+        "solarized-dark",
+        "nord",
+        "gruvbox-dark",
+    ] {
+        let mut document = open_markdown(&fixture("sample.md"), theme);
+        document.refresh().expect("the fixture is readable");
+        assert!(
+            !arrange(&mut document, canvas(800, 100)).is_empty(),
+            "{theme}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_theme_lists_the_available_names() {
+    let error = MarkdownDocument::open(
+        &fixture("sample.md"),
+        &markdown_config("no-such-theme"),
+        &typst_config(),
+        || Appearance::Dark,
+    )
+    .err()
+    .expect("the theme does not exist");
+    let message = error.to_string();
+    assert!(message.contains("no-such-theme"), "{message}");
+    assert!(message.contains("github-dark"), "{message}");
+}
+
+#[test]
+fn typst_syntax_characters_compile_as_text() {
+    let markdown = "# #heading $math$ *star*\n\n\
+                    Hash # at sign @ref <label> dollar $ under_score_ back`tick`\n\
+                    slash / // /* comment */ backslash \\ \\\\ quote \" ' tilde ~ caret ^\n\
+                    brackets [ ] ( ) { } = equals == arrow -> => - minus + plus\n\
+                    #let x = 1; #set text(red) #import \"x.typ\" #{ panic() } #[ ]\n\n\
+                    ```\n#panic() \"unterminated\n```\n\n\
+                    | `#a` | $b$ | \\| |\n| --- | --- | --- |\n| ] | [ | ); |\n\n\
+                    - #item [\n- ] item\n\n\
+                    1. one #\n\n\
+                    > quote ]; #panic()\n\n\
+                    [link ]; #x](https://example.com/\"]);) [empty]() <https://e.com/#\"]>\n\n\
+                    ![alt ]; #x](missing\"]).png)\n";
+    assert!(!render_markdown("syntax", markdown).is_empty());
+}
+
+#[test]
+fn pseudo_random_symbols_compile() {
+    let alphabet: Vec<char> = "#$*_`~[](){}<>!|\\/\"'=+-^@:;.,%&?\n \t\r\u{0}\u{7}aZ9あ"
+        .chars()
+        .collect();
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut markdown = String::new();
+    for _ in 0..4000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let index = usize::try_from(state % alphabet.len() as u64).expect("the index fits");
+        markdown.push(alphabet[index]);
+    }
+    assert!(!render_markdown("random", &markdown).is_empty());
+}
+
+#[test]
+fn the_repository_readme_compiles() {
+    let readme = Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md");
+    let mut document = open_markdown(&readme, "github-dark");
+    document.refresh().expect("the README is readable");
+    assert!(!arrange(&mut document, canvas(800, 100)).is_empty());
+    assert!(
+        document
+            .watched()
+            .iter()
+            .any(|path| path.ends_with("assets/logo.png"))
+    );
+}
+
+#[test]
+fn math_compiles_including_unconvertible_formulas() {
+    let mut document = open_markdown(&fixture("math.md"), "github-light");
+    document.refresh().expect("the fixture is readable");
+    assert!(!arrange(&mut document, canvas(800, 100)).is_empty());
+}
+
+#[test]
+fn extensible_arrows_compile_without_packages() {
+    let assets = [
+        include_str!("../assets/markdown/prelude.typ"),
+        include_str!("../assets/markdown/template.typ"),
+    ];
+    assert!(assets.iter().all(|asset| !asset.contains("#import \"@")));
+    assert!(!render_markdown("arrow", "$$A \\xrightarrow{f} B$$\n").is_empty());
+}
+
+#[test]
+fn broken_and_missing_images_compile() {
+    let markdown = format!(
+        "![broken]({}) ![missing](no-such-image.png) <img src=\"{}\">\n",
+        fixture("broken.png").display(),
+        fixture("also-missing.png").display(),
+    );
+    assert!(!render_markdown("images", &markdown).is_empty());
 }

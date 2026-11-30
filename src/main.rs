@@ -32,12 +32,12 @@ fn main() -> Result<()> {
         .or_else(|| Format::detect(&cli.file))
         .ok_or_else(|| {
             eyre!(
-                "cannot tell the format of {} (supported extensions: .typ, .pdf); \
-                 pass --format typ or --format pdf",
+                "cannot tell the format of {} (supported extensions: .md, .typ, .pdf); \
+                 pass --format md, --format typ, or --format pdf",
                 cli.file.display()
             )
         })?;
-    let document = document::open(format, &cli.file, &config)?;
+    let document = document::open(format, &cli.file, &config, graphics::appearance)?;
     let keymap = Keymap::new(&config.keys, &config.viewer)?;
     let title = cli.file.file_name().map_or_else(
         || cli.file.display().to_string(),

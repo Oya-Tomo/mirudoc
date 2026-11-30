@@ -1,7 +1,8 @@
 use color_eyre::eyre::{Result, WrapErr};
 use ratatui_image::picker::{Picker, ProtocolType};
+use terminal_colorsaurus::{QueryOptions, ThemeMode};
 
-use crate::config::ProtocolChoice;
+use crate::config::{Appearance, ProtocolChoice};
 
 pub fn picker(choice: ProtocolChoice) -> Result<Picker> {
     let forced = match choice {
@@ -20,4 +21,11 @@ pub fn picker(choice: ProtocolChoice) -> Result<Picker> {
         picker.set_protocol_type(protocol);
     }
     Ok(picker)
+}
+
+pub fn appearance() -> Appearance {
+    match terminal_colorsaurus::theme_mode(QueryOptions::default()) {
+        Ok(ThemeMode::Light) => Appearance::Light,
+        Ok(ThemeMode::Dark) | Err(_) => Appearance::Dark,
+    }
 }

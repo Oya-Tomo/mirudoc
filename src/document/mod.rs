@@ -1,3 +1,4 @@
+pub mod markdown;
 pub mod pdf;
 pub mod typst;
 
@@ -8,7 +9,8 @@ use color_eyre::eyre::Result;
 use image::RgbaImage;
 use serde::Deserialize;
 
-use crate::config::Config;
+use crate::config::{Appearance, Config};
+use crate::document::markdown::MarkdownDocument;
 use crate::document::pdf::PdfDocument;
 use crate::document::typst::TypstDocument;
 
@@ -87,13 +89,15 @@ pub struct Failure {
 
 pub trait Document: Send {
     fn refresh(&mut self) -> Result<Loaded, Failure>;
-    fn arrange(&mut self, canvas: Canvas) -> &[Sheet];
+    fn arrange(&mut self, canvas: Canvas) -> Result<&[Sheet], Failure>;
     fn paint(&self, sheet: usize) -> RgbaImage;
     fn watched(&mut self) -> Vec<PathBuf>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Format {
+    #[value(name = "md")]
+    Markdown,
     #[value(name = "typ")]
     Typst,
     Pdf,
@@ -103,6 +107,7 @@ impl Format {
     pub fn detect(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
+            "md" | "markdown" => Some(Self::Markdown),
             "typ" => Some(Self::Typst),
             "pdf" => Some(Self::Pdf),
             _ => None,
@@ -111,13 +116,25 @@ impl Format {
 
     pub fn zoom_ceiling(self) -> Option<Zoom> {
         match self {
+            Self::Markdown => None,
             Self::Typst | Self::Pdf => Some(Zoom(100)),
         }
     }
 }
 
-pub fn open(format: Format, path: &Path, config: &Config) -> Result<Box<dyn Document>> {
+pub fn open(
+    format: Format,
+    path: &Path,
+    config: &Config,
+    appearance: impl FnOnce() -> Appearance,
+) -> Result<Box<dyn Document>> {
     Ok(match format {
+        Format::Markdown => Box::new(MarkdownDocument::open(
+            path,
+            &config.markdown,
+            &config.typst,
+            appearance,
+        )?),
         Format::Typst => Box::new(TypstDocument::open(path, &config.typst)?),
         Format::Pdf => Box::new(PdfDocument::open(path, &config.pdf)?),
     })
@@ -199,7 +216,11 @@ mod tests {
     fn detect_reads_the_extension_case_insensitively() {
         assert_eq!(Format::detect(Path::new("a.typ")), Some(Format::Typst));
         assert_eq!(Format::detect(Path::new("dir/A.PDF")), Some(Format::Pdf));
-        assert_eq!(Format::detect(Path::new("a.md")), None);
+        assert_eq!(Format::detect(Path::new("a.md")), Some(Format::Markdown));
+        assert_eq!(
+            Format::detect(Path::new("A.Markdown")),
+            Some(Format::Markdown)
+        );
         assert_eq!(Format::detect(Path::new("README")), None);
     }
 }

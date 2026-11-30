@@ -49,7 +49,7 @@ impl Document for PdfDocument {
         Ok(Loaded { warnings: 0 })
     }
 
-    fn arrange(&mut self, canvas: Canvas) -> &[Sheet] {
+    fn arrange(&mut self, canvas: Canvas) -> Result<&[Sheet], Failure> {
         let pages = self
             .pdf
             .as_ref()
@@ -67,7 +67,7 @@ impl Document for PdfDocument {
                 }
             })
             .collect();
-        &self.sheets
+        Ok(&self.sheets)
     }
 
     fn paint(&self, sheet: usize) -> RgbaImage {

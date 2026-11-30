@@ -2,7 +2,7 @@ mod keys;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::{env, fs, io};
+use std::{env, fmt, fs, io};
 
 use color_eyre::eyre::{Result, WrapErr};
 use serde::Deserialize;
@@ -16,6 +16,7 @@ pub use keys::{KeyBinding, KeyConfig};
 pub struct Config {
     pub viewer: ViewerConfig,
     pub keys: KeyConfig,
+    pub markdown: MarkdownConfig,
     pub typst: TypstConfig,
     pub pdf: PdfConfig,
 }
@@ -25,14 +26,10 @@ impl Config {
         let path = match explicit {
             Some(path) => path.to_path_buf(),
             None => {
-                let base = env::var_os("XDG_CONFIG_HOME")
-                    .filter(|base| !base.is_empty())
-                    .map(PathBuf::from)
-                    .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".config")));
-                let Some(base) = base else {
+                let Some(directory) = directory() else {
                     return Ok(Self::default());
                 };
-                base.join("mirudoc").join("config.toml")
+                directory.join("config.toml")
             }
         };
         let text = match fs::read_to_string(&path) {
@@ -50,8 +47,110 @@ impl Config {
 
     pub fn sheet_gap(&self, format: Format) -> u16 {
         match format {
+            Format::Markdown => 0,
             Format::Typst => self.typst.sheet_gap,
             Format::Pdf => self.pdf.sheet_gap,
+        }
+    }
+}
+
+pub fn directory() -> Option<PathBuf> {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .filter(|base| !base.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".config")))?;
+    Some(base.join("mirudoc"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Appearance {
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Length(pub f64);
+
+impl TryFrom<String> for Length {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        text.strip_suffix("pt")
+            .and_then(|number| number.parse::<f64>().ok())
+            .filter(|points| points.is_finite() && *points > 0.0)
+            .map(Self)
+            .ok_or_else(|| {
+                format!("invalid length `{text}`, expected a positive size such as `12pt`")
+            })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MarkdownConfig {
+    pub theme: String,
+    pub light_theme: String,
+    pub dark_theme: String,
+    pub template: Option<PathBuf>,
+    pub max_width: Length,
+    pub margin: Length,
+    pub row_height: Length,
+    pub font: Vec<String>,
+    pub font_size: Length,
+    pub lang: String,
+    pub code_font: Vec<String>,
+    pub heading_numbering: Option<String>,
+    pub tables: bool,
+    pub footnotes: bool,
+    pub strikethrough: bool,
+    pub task_lists: bool,
+    pub math: bool,
+    pub sheet_rows: u16,
+}
+
+impl Default for MarkdownConfig {
+    fn default() -> Self {
+        Self {
+            theme: "auto".to_owned(),
+            light_theme: "github-light".to_owned(),
+            dark_theme: "github-dark".to_owned(),
+            template: None,
+            max_width: Length(800.0),
+            margin: Length(24.0),
+            row_height: Length(14.0),
+            font: [
+                "Noto Sans CJK JP",
+                "Noto Sans JP",
+                "Hiragino Sans",
+                "Yu Gothic",
+                "Noto Sans",
+                "DejaVu Sans",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            font_size: Length(11.0),
+            lang: "ja".to_owned(),
+            code_font: Vec::new(),
+            heading_numbering: None,
+            tables: true,
+            footnotes: true,
+            strikethrough: true,
+            task_lists: true,
+            math: true,
+            sheet_rows: 40,
+        }
+    }
+}
+
+impl MarkdownConfig {
+    pub fn theme_name(&self, appearance: impl FnOnce() -> Appearance) -> &str {
+        if self.theme != "auto" {
+            return &self.theme;
+        }
+        match appearance() {
+            Appearance::Light => &self.light_theme,
+            Appearance::Dark => &self.dark_theme,
         }
     }
 }
@@ -168,6 +267,13 @@ impl TryFrom<String> for Rgb {
     }
 }
 
+impl fmt::Display for Rgb {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [red, green, blue] = self.0;
+        write!(formatter, "#{red:02x}{green:02x}{blue:02x}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +360,48 @@ mod tests {
         assert!(Rgb::try_from("#1a2b3".to_owned()).is_err());
         assert!(Rgb::try_from("#+a+b+c".to_owned()).is_err());
         assert!(Rgb::try_from("#gggggg".to_owned()).is_err());
+    }
+
+    #[test]
+    fn length_reads_points() {
+        assert_eq!(Length::try_from("800pt".to_owned()), Ok(Length(800.0)));
+        assert_eq!(Length::try_from("10.5pt".to_owned()), Ok(Length(10.5)));
+        let error = Length::try_from("800".to_owned()).expect_err("the unit is missing");
+        assert!(error.contains("`800`"), "{error}");
+        assert!(Length::try_from("-3pt".to_owned()).is_err());
+        assert!(Length::try_from("0pt".to_owned()).is_err());
+        assert!(Length::try_from("infpt".to_owned()).is_err());
+        assert!(Length::try_from("NaNpt".to_owned()).is_err());
+    }
+
+    #[test]
+    fn markdown_settings_are_read_from_the_file() {
+        let config = parse("[markdown]\nmax_width = \"600pt\"\nfont = [\"A\"]\n")
+            .expect("the file is valid");
+        assert_eq!(config.markdown.max_width, Length(600.0));
+        assert_eq!(config.markdown.font, ["A"]);
+        assert_eq!(config.markdown.sheet_rows, 40);
+        assert_eq!(config.sheet_gap(Format::Markdown), 0);
+        assert!(parse("[markdown]\nmargin = \"12\"\n").is_err());
+    }
+
+    #[test]
+    fn theme_name_asks_for_the_appearance_only_in_auto_mode() {
+        let auto = MarkdownConfig::default();
+        assert_eq!(auto.theme_name(|| Appearance::Light), "github-light");
+        assert_eq!(auto.theme_name(|| Appearance::Dark), "github-dark");
+        let fixed = MarkdownConfig {
+            theme: "nord".to_owned(),
+            ..MarkdownConfig::default()
+        };
+        assert_eq!(
+            fixed.theme_name(|| panic!("the appearance is not needed")),
+            "nord"
+        );
+    }
+
+    #[test]
+    fn rgb_displays_as_hex() {
+        assert_eq!(Rgb([0x0a, 0xbc, 0xff]).to_string(), "#0abcff");
     }
 }

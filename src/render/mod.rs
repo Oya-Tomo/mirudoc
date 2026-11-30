@@ -14,7 +14,7 @@ use ratatui_image::picker::Picker;
 use ratatui_image::sliced::SlicedProtocol;
 
 use crate::config::ViewerConfig;
-use crate::document::{Canvas, Document, Fingerprint, Sheet};
+use crate::document::{Canvas, Document, Failure, Fingerprint, Loaded, Sheet};
 
 pub use cache::SheetCache;
 
@@ -74,6 +74,8 @@ pub fn spawn(
         sheets: Vec::new(),
         window: Window::default(),
         unpaintable: HashSet::new(),
+        loaded: Ok(Loaded { warnings: 0 }),
+        arranged: Ok(()),
     };
     thread::spawn(move || renderer.run(receiver));
     commands
@@ -92,6 +94,8 @@ struct Renderer {
     sheets: Vec<Sheet>,
     window: Window,
     unpaintable: HashSet<Fingerprint>,
+    loaded: Result<Loaded, Failure>,
+    arranged: Result<(), Failure>,
 }
 
 impl Renderer {
@@ -113,15 +117,17 @@ impl Renderer {
     }
 
     fn apply(&mut self, batch: Batch) {
-        if batch.refresh {
-            self.refresh();
-        }
         let canvas_changed = batch
             .canvas
             .is_some_and(|canvas| self.canvas != Some(canvas));
         self.canvas = batch.canvas.or(self.canvas);
         if batch.refresh || canvas_changed {
+            (self.notify)(Update::Health(Health::Loading));
+            if batch.refresh {
+                self.refresh();
+            }
             self.arrange();
+            (self.notify)(Update::Health(self.health()));
         }
         if let Some(window) = batch.window {
             self.window = window;
@@ -131,14 +137,7 @@ impl Renderer {
     }
 
     fn refresh(&mut self) {
-        (self.notify)(Update::Health(Health::Loading));
-        let health = match self.document.refresh() {
-            Ok(loaded) => Health::Ready {
-                warnings: loaded.warnings,
-            },
-            Err(failure) => Health::Broken(failure.message),
-        };
-        (self.notify)(Update::Health(health));
+        self.loaded = self.document.refresh();
         if let Some(watched) = &self.watched {
             let _ = watched.send(self.document.watched());
         }
@@ -148,11 +147,27 @@ impl Renderer {
         let Some(canvas) = self.canvas else {
             return;
         };
-        self.sheets = self.document.arrange(canvas).to_vec();
-        let sheets = &self.sheets;
-        self.unpaintable
-            .retain(|fingerprint| sheets.iter().any(|sheet| sheet.fingerprint == *fingerprint));
-        (self.notify)(Update::Arranged(self.sheets.clone()));
+        match self.document.arrange(canvas) {
+            Ok(sheets) => {
+                self.sheets = sheets.to_vec();
+                let sheets = &self.sheets;
+                self.unpaintable.retain(|fingerprint| {
+                    sheets.iter().any(|sheet| sheet.fingerprint == *fingerprint)
+                });
+                (self.notify)(Update::Arranged(self.sheets.clone()));
+                self.arranged = Ok(());
+            }
+            Err(failure) => self.arranged = Err(failure),
+        }
+    }
+
+    fn health(&self) -> Health {
+        match (&self.loaded, &self.arranged) {
+            (Err(failure), _) | (Ok(_), Err(failure)) => Health::Broken(failure.message.clone()),
+            (Ok(loaded), Ok(())) => Health::Ready {
+                warnings: loaded.warnings,
+            },
+        }
     }
 
     fn paint_next(&mut self) -> bool {
@@ -273,5 +288,36 @@ mod tests {
         assert!(!empty.refresh);
         assert_eq!(empty.canvas, None);
         assert_eq!(empty.window, None);
+    }
+
+    #[test]
+    fn health_reports_the_load_failure_before_the_arrangement_failure() {
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello.pdf");
+        let document = crate::document::pdf::PdfDocument::open(&fixture, &Default::default())
+            .expect("the fixture exists");
+        let failure = |message: &str| Failure {
+            message: message.to_owned(),
+        };
+        let mut renderer = Renderer {
+            document: Box::new(document),
+            picker: Picker::halfblocks(),
+            cache: Arc::new(SheetCache::new(1)),
+            notify: Arc::new(|_| {}),
+            watched: None,
+            canvas: None,
+            sheets: Vec::new(),
+            window: Window::default(),
+            unpaintable: HashSet::new(),
+            loaded: Ok(Loaded { warnings: 3 }),
+            arranged: Ok(()),
+        };
+        assert_eq!(renderer.health(), Health::Ready { warnings: 3 });
+        renderer.arranged = Err(failure("arrange"));
+        assert_eq!(renderer.health(), Health::Broken("arrange".to_owned()));
+        renderer.loaded = Err(failure("load"));
+        assert_eq!(renderer.health(), Health::Broken("load".to_owned()));
+        renderer.arranged = Ok(());
+        assert_eq!(renderer.health(), Health::Broken("load".to_owned()));
     }
 }
