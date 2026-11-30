@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="mirudoc logo" width="200">
+</p>
+
 # mirudoc
 
 mirudoc previews documents inside your terminal. It displays Typst and PDF files as images using the terminal's graphics support, and redraws automatically whenever you save the file.
