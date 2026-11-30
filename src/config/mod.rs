@@ -23,14 +23,8 @@ pub struct Config {
 
 impl Config {
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
-        let path = match explicit {
-            Some(path) => path.to_path_buf(),
-            None => {
-                let Some(directory) = directory() else {
-                    return Ok(Self::default());
-                };
-                directory.join("config.toml")
-            }
+        let Some(path) = file(explicit) else {
+            return Ok(Self::default());
         };
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
@@ -51,6 +45,13 @@ impl Config {
             Format::Typst => self.typst.sheet_gap,
             Format::Pdf => self.pdf.sheet_gap,
         }
+    }
+}
+
+pub fn file(explicit: Option<&Path>) -> Option<PathBuf> {
+    match explicit {
+        Some(path) => Some(path.to_path_buf()),
+        None => directory().map(|directory| directory.join("config.toml")),
     }
 }
 
@@ -144,11 +145,11 @@ impl Default for MarkdownConfig {
 }
 
 impl MarkdownConfig {
-    pub fn theme_name(&self, appearance: impl FnOnce() -> Appearance) -> &str {
+    pub fn theme_name(&self, appearance: Appearance) -> &str {
         if self.theme != "auto" {
             return &self.theme;
         }
-        match appearance() {
+        match appearance {
             Appearance::Light => &self.light_theme,
             Appearance::Dark => &self.dark_theme,
         }
@@ -247,7 +248,7 @@ impl Default for PdfConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Rgb(pub [u8; 3]);
 
@@ -386,18 +387,29 @@ mod tests {
     }
 
     #[test]
-    fn theme_name_asks_for_the_appearance_only_in_auto_mode() {
+    fn theme_name_follows_the_appearance_only_in_auto_mode() {
         let auto = MarkdownConfig::default();
-        assert_eq!(auto.theme_name(|| Appearance::Light), "github-light");
-        assert_eq!(auto.theme_name(|| Appearance::Dark), "github-dark");
+        assert_eq!(auto.theme_name(Appearance::Light), "github-light");
+        assert_eq!(auto.theme_name(Appearance::Dark), "github-dark");
         let fixed = MarkdownConfig {
             theme: "nord".to_owned(),
             ..MarkdownConfig::default()
         };
+        assert_eq!(fixed.theme_name(Appearance::Light), "nord");
+        assert_eq!(fixed.theme_name(Appearance::Dark), "nord");
+    }
+
+    #[test]
+    fn file_prefers_the_explicit_path() {
+        let explicit = Path::new("/somewhere/custom.toml");
+        assert_eq!(file(Some(explicit)), Some(explicit.to_path_buf()));
         assert_eq!(
-            fixed.theme_name(|| panic!("the appearance is not needed")),
-            "nord"
+            file(None),
+            directory().map(|directory| directory.join("config.toml"))
         );
+        if let Some(path) = file(None) {
+            assert!(path.ends_with("mirudoc/config.toml"), "{}", path.display());
+        }
     }
 
     #[test]

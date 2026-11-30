@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
@@ -9,6 +9,7 @@ use crate::config::Rgb;
 pub struct Theme {
     pub template: Template,
     pub palette: Palette,
+    pub files: Vec<PathBuf>,
 }
 
 pub struct Template {
@@ -50,9 +51,15 @@ impl Theme {
                 .wrap_err_with(|| format!("cannot read the template {}", path.display()))?,
             None => include_str!("../../../assets/markdown/template.typ").to_owned(),
         };
+        let files = themes
+            .map(|themes| themes.join(format!("{name}.toml")))
+            .into_iter()
+            .chain(template.map(Path::to_path_buf))
+            .collect();
         Ok(Self {
             template: Template { source },
             palette,
+            files,
         })
     }
 }
@@ -315,5 +322,33 @@ mod tests {
             message.contains("mine") && message.contains("nord"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn load_lists_the_files_that_shape_the_look() {
+        let directory =
+            std::env::temp_dir().join(format!("mirudoc-theme-files-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("the temp dir is writable");
+        let template = directory.join("custom.typ");
+        fs::write(&template, "#let template(body) = body").expect("writable");
+        let both = Theme::load("nord", Some(&template), Some(&directory));
+        let directory_only = Theme::load("nord", None, Some(&directory));
+        let template_only = Theme::load("nord", Some(&template), None);
+        let neither = Theme::load("nord", None, None);
+        fs::remove_dir_all(&directory).expect("the temp dir was just created");
+        let palette = directory.join("themes/nord.toml");
+        assert_eq!(
+            both.expect("the theme is bundled").files,
+            [palette.clone(), template.clone()]
+        );
+        assert_eq!(
+            directory_only.expect("the theme is bundled").files,
+            [palette]
+        );
+        assert_eq!(
+            template_only.expect("the theme is bundled").files,
+            [template]
+        );
+        assert!(neither.expect("the theme is bundled").files.is_empty());
     }
 }

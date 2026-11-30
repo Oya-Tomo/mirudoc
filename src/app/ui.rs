@@ -22,7 +22,7 @@ pub fn areas(area: Rect, status_line: bool) -> [Rect; 2] {
 
 impl Widget for &App {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        let [sheet_area, status_area] = areas(area, self.setup.config.status_line);
+        let [sheet_area, status_area] = areas(area, self.setup.config.viewer.status_line);
         SheetColumn {
             sheets: &self.sheets,
             column: &self.column,
@@ -108,14 +108,21 @@ impl Widget for StatusLine<'_> {
             self.protocol,
         ))
         .reversed();
+        let single_line = |text: &str| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let health = match (self.notice, self.health) {
-            (Some(notice), _) => Line::from(notice),
+            (Some(notice), _) => Line::from(single_line(notice)),
             (None, Health::Loading) => Line::from("loading…").dim(),
             (None, Health::Ready { warnings: 0 }) => Line::from("ok").green(),
             (None, Health::Ready { warnings }) => {
                 Line::from(format!("{warnings} warnings")).yellow()
             }
-            (None, Health::Broken(message)) => Line::from(message.as_str()).red(),
+            (None, Health::Broken(message)) => Line::from(single_line(message)).red(),
         };
         let info_width = u16::try_from(info.width()).unwrap_or(u16::MAX);
         let [info_area, health_area] =
@@ -123,6 +130,11 @@ impl Widget for StatusLine<'_> {
                 .spacing(1)
                 .areas(area);
         info.render(info_area, buf);
-        health.right_aligned().render(health_area, buf);
+        let health = if health.width() <= usize::from(health_area.width) {
+            health.right_aligned()
+        } else {
+            health.left_aligned()
+        };
+        health.render(health_area, buf);
     }
 }

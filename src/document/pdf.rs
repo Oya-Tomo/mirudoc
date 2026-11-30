@@ -15,7 +15,7 @@ pub struct PdfDocument {
     path: PathBuf,
     background: Rgb,
     pdf: Option<Pdf>,
-    generation: u64,
+    content: u128,
     sheets: Vec<Sheet>,
 }
 
@@ -26,7 +26,7 @@ impl PdfDocument {
             path: path.to_path_buf(),
             background: config.background,
             pdf: None,
-            generation: 0,
+            content: 0,
             sheets: Vec::new(),
         })
     }
@@ -38,6 +38,7 @@ impl Document for PdfDocument {
             message: format!("{}: {reason}", self.path.display()),
         };
         let data = fs::read(&self.path).map_err(|err| failure(err.to_string()))?;
+        let content = ::typst::utils::hash128(&data);
         let pdf = Pdf::new(data).map_err(|err| {
             failure(match err {
                 LoadPdfError::Decryption(err) => format!("cannot decrypt ({err:?})"),
@@ -45,7 +46,7 @@ impl Document for PdfDocument {
             })
         })?;
         self.pdf = Some(pdf);
-        self.generation += 1;
+        self.content = content;
         Ok(Loaded { warnings: 0 })
     }
 
@@ -63,7 +64,7 @@ impl Document for PdfDocument {
                 let size = canvas.fit_page(f64::from(width_pt), f64::from(height_pt));
                 Sheet {
                     size,
-                    fingerprint: Fingerprint::of(&(self.generation, index, size)),
+                    fingerprint: Fingerprint::of(&(self.content, self.background, index, size)),
                 }
             })
             .collect();

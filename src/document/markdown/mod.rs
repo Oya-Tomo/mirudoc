@@ -16,7 +16,7 @@ use image::{Rgba, RgbaImage, imageops};
 use typst_layout::Page;
 use typst_render::RenderOptions;
 
-use crate::config::{self, Appearance, MarkdownConfig, TypstConfig};
+use crate::config::{Appearance, MarkdownConfig, TypstConfig};
 use crate::document::markdown::images::Images;
 use crate::document::markdown::math::Formulas;
 use crate::document::markdown::theme::Theme;
@@ -29,6 +29,8 @@ use crate::typeset::{Attachment, Manuscript, Typesetter};
 pub struct MarkdownDocument {
     path: PathBuf,
     config: MarkdownConfig,
+    appearance: Appearance,
+    directory: Option<PathBuf>,
     theme: Theme,
     typesetter: Typesetter,
     formulas: Formulas,
@@ -48,24 +50,27 @@ impl MarkdownDocument {
         path: &Path,
         config: &MarkdownConfig,
         typst: &TypstConfig,
-        appearance: impl FnOnce() -> Appearance,
+        appearance: Appearance,
+        directory: Option<&Path>,
     ) -> Result<Self> {
         let path = path
             .canonicalize()
             .wrap_err_with(|| format!("cannot open {}", path.display()))?;
-        let directory = path
+        let parent = path
             .parent()
             .ok_or_eyre("the file has no parent directory")?;
         let theme = Theme::load(
             config.theme_name(appearance),
             config.template.as_deref(),
-            config::directory().as_deref(),
+            directory,
         )?;
-        let typesetter = Typesetter::for_manuscript(directory, typst)?;
-        let images = Images::new(directory);
+        let typesetter = Typesetter::for_manuscript(parent, typst)?;
+        let images = Images::new(parent);
         Ok(Self {
             path,
             config: config.clone(),
+            appearance,
+            directory: directory.map(Path::to_path_buf),
             theme,
             typesetter,
             formulas: Formulas::new(),
@@ -84,6 +89,14 @@ impl MarkdownDocument {
 
 impl Document for MarkdownDocument {
     fn refresh(&mut self) -> Result<Loaded, Failure> {
+        let theme = Theme::load(
+            self.config.theme_name(self.appearance),
+            self.config.template.as_deref(),
+            self.directory.as_deref(),
+        )
+        .map_err(|err| Failure {
+            message: format!("{err:#}"),
+        })?;
         let markdown = fs::read_to_string(&self.path).map_err(|err| Failure {
             message: format!("{}: {err}", self.path.display()),
         })?;
@@ -109,6 +122,7 @@ impl Document for MarkdownDocument {
         self.blocks = translation.blocks;
         self.images = images;
         self.source = Some(markdown);
+        self.theme = theme;
         self.changed = true;
         Ok(Loaded { warnings: 0 })
     }
@@ -181,6 +195,7 @@ impl Document for MarkdownDocument {
         [self.path.clone()]
             .into_iter()
             .chain(self.images.files().iter().cloned())
+            .chain(self.theme.files.iter().cloned())
             .collect()
     }
 

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mirudoc::config::{Appearance, MarkdownConfig, PdfConfig, TypstConfig};
+use mirudoc::config::{Appearance, MarkdownConfig, PdfConfig, Rgb, TypstConfig};
 use mirudoc::document::markdown::MarkdownDocument;
 use mirudoc::document::pdf::PdfDocument;
 use mirudoc::document::typst::TypstDocument;
@@ -127,9 +127,13 @@ fn markdown_config(theme: &str) -> MarkdownConfig {
 }
 
 fn open_markdown(path: &Path, theme: &str) -> MarkdownDocument {
-    MarkdownDocument::open(path, &markdown_config(theme), &typst_config(), || {
-        Appearance::Light
-    })
+    MarkdownDocument::open(
+        path,
+        &markdown_config(theme),
+        &typst_config(),
+        Appearance::Light,
+        None,
+    )
     .expect("the file exists")
 }
 
@@ -269,7 +273,8 @@ fn an_unknown_theme_lists_the_available_names() {
         &fixture("sample.md"),
         &markdown_config("no-such-theme"),
         &typst_config(),
-        || Appearance::Dark,
+        Appearance::Dark,
+        None,
     )
     .err()
     .expect("the theme does not exist");
@@ -495,4 +500,73 @@ fn typst_and_pdf_documents_have_no_source_to_excerpt() {
     pdf.refresh().expect("the fixture is valid");
     arrange(&mut pdf, canvas(800, 100));
     assert_eq!(pdf.excerpt(point), None);
+}
+
+#[test]
+fn reopening_a_pdf_keeps_its_fingerprints_unless_the_background_changes() {
+    let open = |background: Rgb| {
+        let config = PdfConfig {
+            background,
+            ..PdfConfig::default()
+        };
+        let mut document =
+            PdfDocument::open(&fixture("hello.pdf"), &config).expect("the fixture exists");
+        document.refresh().expect("the fixture is valid");
+        arrange(&mut document, canvas(800, 100))
+    };
+    let white = open(Rgb([0xff, 0xff, 0xff]));
+    assert_eq!(open(Rgb([0xff, 0xff, 0xff])), white);
+    let black = open(Rgb([0, 0, 0]));
+    assert_eq!(black.len(), white.len());
+    for (black, white) in black.iter().zip(&white) {
+        assert_eq!(black.size, white.size);
+        assert_ne!(black.fingerprint, white.fingerprint);
+    }
+}
+
+#[test]
+fn custom_palettes_and_templates_reload_on_refresh() {
+    let directory = scratch_dir("config-directory");
+    let themes = directory.join("themes");
+    fs::create_dir_all(&themes).expect("the temp dir is writable");
+    let palette = themes.join("mine.toml");
+    let light = include_str!("../assets/themes/github-light.toml");
+    fs::write(&palette, light).expect("writable");
+    let dir = scratch_dir("custom-palette");
+    let path = dir.join("document.md");
+    fs::write(&path, "# Title\n\nSome text.\n").expect("writable");
+    let template = dir.join("template.typ");
+    fs::write(&template, include_str!("../assets/markdown/template.typ")).expect("writable");
+    let config = MarkdownConfig {
+        theme: "mine".to_owned(),
+        template: Some(template.clone()),
+        ..MarkdownConfig::default()
+    };
+    let mut document = MarkdownDocument::open(
+        &path,
+        &config,
+        &typst_config(),
+        Appearance::Light,
+        Some(&directory),
+    )
+    .expect("the file exists");
+    document.refresh().expect("the palette is valid");
+    let before = arrange(&mut document, canvas(800, 100));
+    let watched = document.watched();
+    assert!(watched.contains(&palette), "{watched:?}");
+    assert!(watched.contains(&template), "{watched:?}");
+
+    let dark = include_str!("../assets/themes/github-dark.toml");
+    fs::write(&palette, dark).expect("writable");
+    document.refresh().expect("the palette is valid");
+    let after = arrange(&mut document, canvas(800, 100));
+    assert_eq!(after.len(), before.len());
+    assert_ne!(after[0].fingerprint, before[0].fingerprint);
+
+    fs::write(&palette, "background = 1\n").expect("writable");
+    let failure = document.refresh().expect_err("the palette is broken");
+    assert!(failure.message.contains("mine.toml"), "{}", failure.message);
+    assert_eq!(arrange(&mut document, canvas(800, 100)), after);
+    fs::remove_dir_all(&dir).expect("the temp dir was just created");
+    fs::remove_dir_all(&directory).expect("the temp dir was just created");
 }

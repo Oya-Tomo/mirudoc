@@ -16,22 +16,24 @@ use ratatui_image::picker::ProtocolType;
 
 use crate::app::column::Column;
 use crate::app::viewport::Viewport;
-use crate::config::ViewerConfig;
-use crate::document::{Canvas, CellSize, Format, Sheet, SheetPoint, Zoom};
+use crate::config::Config;
+use crate::document::{Canvas, CellSize, Document, Format, Sheet, SheetPoint, Zoom};
 use crate::event::{Event, EventHandler};
 use crate::render::{Command, Health, SheetCache, Update, Window};
 
 pub use keymap::{Action, Keymap};
+
+pub type Load = Box<dyn Fn() -> Result<(Config, Keymap, Box<dyn Document>)>>;
 
 pub struct Setup {
     pub title: String,
     pub format: Format,
     pub protocol: ProtocolType,
     pub cell: CellSize,
-    pub sheet_gap: u16,
-    pub config: ViewerConfig,
+    pub config: Config,
     pub cache: Arc<SheetCache>,
     pub keymap: Keymap,
+    pub load: Load,
     pub events: EventHandler,
     pub renderer: Sender<Command>,
 }
@@ -48,13 +50,13 @@ pub struct App {
     exit: bool,
     copy: Option<SheetPoint>,
     notice: Option<String>,
+    replacement: Option<Box<dyn Document>>,
 }
 
 impl App {
     pub fn new(setup: Setup) -> Self {
-        let zoom = setup
-            .config
-            .zoom_within(setup.config.zoom_default, setup.format.zoom_ceiling());
+        let viewer = &setup.config.viewer;
+        let zoom = viewer.zoom_within(viewer.zoom_default, setup.format.zoom_ceiling());
         Self {
             setup,
             sheets: Vec::new(),
@@ -67,6 +69,7 @@ impl App {
             exit: false,
             copy: None,
             notice: None,
+            replacement: None,
         }
     }
 
@@ -123,7 +126,7 @@ impl App {
     fn handle_resize(&mut self, width: u16, height: u16) {
         let [sheets, _] = ui::areas(
             Rect::new(0, 0, width, height),
-            self.setup.config.status_line,
+            self.setup.config.viewer.status_line,
         );
         self.viewport.size = sheets.as_size();
         self.viewport.scroll_to(self.viewport.top, &self.column);
@@ -134,7 +137,8 @@ impl App {
             Update::Arranged(sheets) => {
                 let position = self.column.position(f64::from(self.viewport.top));
                 let heights = sheets.iter().map(|sheet| sheet.rows(self.setup.cell));
-                self.column = Column::new(heights, self.setup.sheet_gap);
+                let gap = self.setup.config.sheet_gap(self.setup.format);
+                self.column = Column::new(heights, gap);
                 self.sheets = sheets;
                 let row = position.map_or(0, |position| self.column.row(position));
                 self.viewport.scroll_to(row, &self.column);
@@ -152,11 +156,29 @@ impl App {
                     };
                 self.notice = Some(notice);
             }
+            Update::ConfigChanged => match (self.setup.load)() {
+                Ok((config, keymap, document)) => {
+                    self.setup.cache.resize(config.viewer.cache_sheets);
+                    let status_line = self.setup.config.viewer.status_line;
+                    self.setup.config = config;
+                    self.setup.keymap = keymap;
+                    self.zoom = self
+                        .setup
+                        .config
+                        .viewer
+                        .zoom_within(self.zoom, self.setup.format.zoom_ceiling());
+                    let size = self.viewport.size;
+                    self.handle_resize(size.width, size.height + u16::from(status_line));
+                    self.replacement = Some(document);
+                    self.notice = Some("config reloaded".to_owned());
+                }
+                Err(err) => self.notice = Some(format!("config: {err:#}")),
+            },
         }
     }
 
     fn update(&mut self, action: Action) {
-        let config = &self.setup.config;
+        let config = &self.setup.config.viewer;
         let ceiling = self.setup.format.zoom_ceiling();
         let screen = i64::from(self.viewport.size.height);
         match action {
@@ -220,9 +242,15 @@ impl App {
             visible: self
                 .column
                 .visible(self.viewport.top, self.viewport.size.height),
-            margin: self.setup.config.prefetch_sheets,
+            margin: self.setup.config.viewer.prefetch_sheets,
         };
         let stopped = |_| eyre!("the render thread stopped");
+        if let Some(document) = self.replacement.take() {
+            self.setup
+                .renderer
+                .send(Command::Replace(document))
+                .map_err(stopped)?;
+        }
         if self.canvas != Some(canvas) {
             self.setup
                 .renderer

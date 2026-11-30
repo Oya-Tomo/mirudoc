@@ -16,6 +16,21 @@ struct Store {
     clock: u64,
 }
 
+impl Store {
+    fn evict(&mut self) {
+        let limit = self.capacity.max(self.reserved);
+        while self.images.len() > limit {
+            let oldest = self
+                .images
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(fingerprint, _)| *fingerprint)
+                .expect("more images than the limit means at least one");
+            self.images.remove(&oldest);
+        }
+    }
+}
+
 impl SheetCache {
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -61,16 +76,16 @@ impl SheetCache {
         store.clock += 1;
         let used = store.clock;
         store.images.insert(fingerprint, (image, used));
-        let limit = store.capacity.max(store.reserved);
-        while store.images.len() > limit {
-            let oldest = store
-                .images
-                .iter()
-                .min_by_key(|(_, (_, used))| *used)
-                .map(|(fingerprint, _)| *fingerprint)
-                .expect("more images than the limit means at least one");
-            store.images.remove(&oldest);
-        }
+        store.evict();
+    }
+
+    pub fn resize(&self, capacity: usize) {
+        let mut store = self
+            .store
+            .lock()
+            .expect("a panic on another thread already ended the program");
+        store.capacity = capacity;
+        store.evict();
     }
 
     pub fn reserve(&self, images: usize) {
@@ -142,5 +157,24 @@ mod tests {
         cache.insert(Fingerprint(4), image());
         assert_eq!(stored(&cache, [1, 2, 3]), [false, false, false]);
         assert!(cache.get(Fingerprint(4)).is_some());
+    }
+
+    #[test]
+    fn resize_evicts_the_oldest_down_to_the_new_capacity() {
+        let cache = SheetCache::new(4);
+        cache.reserve(2);
+        cache.insert(Fingerprint(1), image());
+        cache.insert(Fingerprint(2), image());
+        cache.insert(Fingerprint(3), image());
+        assert!(cache.mark_used(Fingerprint(1)));
+        cache.resize(1);
+        assert_eq!(stored(&cache, [1, 2, 3]), [true, false, true]);
+        cache.reserve(0);
+        cache.resize(1);
+        assert_eq!(stored(&cache, [1, 2, 3]), [true, false, false]);
+        cache.resize(3);
+        cache.insert(Fingerprint(2), image());
+        cache.insert(Fingerprint(3), image());
+        assert_eq!(stored(&cache, [1, 2, 3]), [true, true, true]);
     }
 }

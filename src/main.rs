@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use color_eyre::eyre::{Result, eyre};
-use mirudoc::app::{App, Keymap, Setup};
-use mirudoc::config::Config;
+use mirudoc::app::{App, Keymap, Load, Setup};
+use mirudoc::config::{self, Config};
 use mirudoc::document::{self, CellSize, Format};
 use mirudoc::event::EventHandler;
 use mirudoc::graphics;
@@ -26,7 +26,6 @@ struct Cli {
 fn main() -> Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
-    let config = Config::load(cli.config.as_deref())?;
     let format = cli
         .format
         .or_else(|| Format::detect(&cli.file))
@@ -37,8 +36,16 @@ fn main() -> Result<()> {
                 cli.file.display()
             )
         })?;
-    let document = document::open(format, &cli.file, &config, graphics::appearance)?;
-    let keymap = Keymap::new(&config.keys, &config.viewer)?;
+    let appearance = graphics::appearance();
+    let explicit = cli.config.clone();
+    let file = cli.file.clone();
+    let load: Load = Box::new(move || {
+        let config = Config::load(explicit.as_deref())?;
+        let keymap = Keymap::new(&config.keys, &config.viewer)?;
+        let document = document::open(format, &file, &config, appearance)?;
+        Ok((config, keymap, document))
+    });
+    let (config, keymap, document) = load()?;
     let title = cli.file.file_name().map_or_else(
         || cli.file.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
@@ -62,22 +69,24 @@ fn main() -> Result<()> {
             picker,
             Arc::clone(&cache),
             &config.viewer,
+            config::file(cli.config.as_deref()),
             events.notify(),
         );
+        let mouse = config.viewer.mouse;
         let result = App::new(Setup {
             title,
             format,
             protocol,
             cell,
-            sheet_gap: config.sheet_gap(format),
-            config: config.viewer.clone(),
+            config,
             cache,
             keymap,
+            load,
             events,
             renderer,
         })
         .run(terminal);
-        let restored = if config.viewer.mouse {
+        let restored = if mouse {
             execute!(io::stdout(), DisableMouseCapture)
         } else {
             Ok(())

@@ -1,13 +1,16 @@
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::Receiver;
 use std::thread;
 
 use typst_kit::watcher::Watcher;
 
-use crate::render::{Command, Health, Notify, Update};
+use crate::render::{Health, Notify, Update};
 
-pub fn spawn(commands: Sender<Command>, notify: Notify) -> Sender<Vec<PathBuf>> {
-    let (sender, lists) = mpsc::channel::<Vec<PathBuf>>();
+pub fn spawn(
+    lists: Receiver<Vec<PathBuf>>,
+    mut on_change: impl FnMut() -> bool + Send + 'static,
+    notify: Notify,
+) {
     thread::spawn(move || {
         let mut watcher = match Watcher::new(None) {
             Ok(watcher) => watcher,
@@ -22,10 +25,9 @@ pub fn spawn(commands: Sender<Command>, notify: Notify) -> Sender<Vec<PathBuf>> 
                 notify(Update::Health(Health::Broken(format!("watcher: {err}"))));
                 return;
             }
-            if commands.send(Command::Refresh).is_err() {
+            if !on_change() {
                 return;
             }
         }
     });
-    sender
 }

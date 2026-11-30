@@ -23,6 +23,7 @@ pub enum Command {
     Arrange(Canvas),
     Show(Window),
     Excerpt(SheetPoint),
+    Replace(Box<dyn Document>),
 }
 
 pub enum Update {
@@ -30,6 +31,7 @@ pub enum Update {
     Painted,
     Health(Health),
     Excerpt(String),
+    ConfigChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,12 +62,35 @@ pub fn spawn(
     picker: Picker,
     cache: Arc<SheetCache>,
     config: &ViewerConfig,
+    config_file: Option<PathBuf>,
     notify: Notify,
 ) -> Sender<Command> {
     let (commands, receiver) = mpsc::channel();
-    let watched = config
-        .watch
-        .then(|| watch::spawn(commands.clone(), Arc::clone(&notify)));
+    let watched = config.watch.then(|| {
+        let (sender, lists) = mpsc::channel();
+        let refresh = commands.clone();
+        watch::spawn(
+            lists,
+            move || refresh.send(Command::Refresh).is_ok(),
+            Arc::clone(&notify),
+        );
+        sender
+    });
+    if let Some(path) = config_file.filter(|_| config.watch) {
+        let (sender, lists) = mpsc::channel();
+        sender
+            .send(vec![path.clone()])
+            .expect("the receiver is still in scope");
+        let changed = Arc::clone(&notify);
+        watch::spawn(
+            lists,
+            move || {
+                changed(Update::ConfigChanged);
+                sender.send(vec![path.clone()]).is_ok()
+            },
+            Arc::clone(&notify),
+        );
+    }
     let renderer = Renderer {
         document,
         picker,
@@ -122,13 +147,21 @@ impl Renderer {
         if let Some(text) = batch.excerpt.and_then(|at| self.document.excerpt(at)) {
             (self.notify)(Update::Excerpt(text));
         }
+        let replaced = batch.document.is_some();
+        if let Some(document) = batch.document {
+            self.document = document;
+            self.unpaintable.clear();
+            self.loaded = Ok(Loaded { warnings: 0 });
+            self.arranged = Ok(());
+        }
         let canvas_changed = batch
             .canvas
             .is_some_and(|canvas| self.canvas != Some(canvas));
         self.canvas = batch.canvas.or(self.canvas);
-        if batch.refresh || canvas_changed {
+        let refresh = batch.refresh || replaced;
+        if refresh || canvas_changed {
             (self.notify)(Update::Health(Health::Loading));
-            if batch.refresh {
+            if refresh {
                 self.refresh();
             }
             self.arrange();
@@ -211,6 +244,7 @@ struct Batch {
     canvas: Option<Canvas>,
     window: Option<Window>,
     excerpt: Option<SheetPoint>,
+    document: Option<Box<dyn Document>>,
 }
 
 impl Batch {
@@ -230,6 +264,10 @@ impl Batch {
             },
             Command::Excerpt(at) => Self {
                 excerpt: Some(at),
+                ..batch
+            },
+            Command::Replace(document) => Self {
+                document: Some(document),
                 ..batch
             },
         })
@@ -306,6 +344,29 @@ mod tests {
         assert_eq!(empty.canvas, None);
         assert_eq!(empty.window, None);
         assert_eq!(empty.excerpt, None);
+        assert!(empty.document.is_none());
+    }
+
+    #[test]
+    fn batch_collect_keeps_the_latest_replacement() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let open = |name: &str| -> Box<dyn Document> {
+            Box::new(
+                crate::document::pdf::PdfDocument::open(&fixtures.join(name), &Default::default())
+                    .expect("the fixture exists"),
+            )
+        };
+        let batch = Batch::collect(
+            [
+                Command::Replace(open("hello.pdf")),
+                Command::Refresh,
+                Command::Replace(open("hello.typ")),
+            ]
+            .into_iter(),
+        );
+        assert!(batch.refresh);
+        let mut document = batch.document.expect("a replacement was sent");
+        assert_eq!(document.watched(), [fixtures.join("hello.typ")]);
     }
 
     #[test]

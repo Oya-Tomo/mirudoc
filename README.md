@@ -89,6 +89,8 @@ For Typst and PDF, a page at 100% zoom is exactly as wide as the terminal, and 1
 
 mirudoc reads `~/.config/mirudoc/config.toml` (or `$XDG_CONFIG_HOME/mirudoc/config.toml` if `XDG_CONFIG_HOME` is set). Without the file, every setting uses its default. Each setting you write overrides only its own default, so list only the ones you want to change.
 
+Changes are applied while mirudoc is running: save the configuration file and the open document updates, with `config reloaded` shown in the status line. If the file has an error, mirudoc keeps the previous settings and shows the error instead. The same goes for your own theme and template files. Three settings in `[viewer]` are read only at startup: `protocol`, `mouse`, and `watch`.
+
 This example shows every setting with its default value:
 
 ```toml

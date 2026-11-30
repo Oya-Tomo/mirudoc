@@ -9,7 +9,7 @@ use color_eyre::eyre::Result;
 use image::RgbaImage;
 use serde::Deserialize;
 
-use crate::config::{Appearance, Config};
+use crate::config::{self, Appearance, Config};
 use crate::document::markdown::MarkdownDocument;
 use crate::document::pdf::PdfDocument;
 use crate::document::typst::TypstDocument;
@@ -136,7 +136,7 @@ pub fn open(
     format: Format,
     path: &Path,
     config: &Config,
-    appearance: impl FnOnce() -> Appearance,
+    appearance: Appearance,
 ) -> Result<Box<dyn Document>> {
     Ok(match format {
         Format::Markdown => Box::new(MarkdownDocument::open(
@@ -144,6 +144,7 @@ pub fn open(
             &config.markdown,
             &config.typst,
             appearance,
+            config::directory().as_deref(),
         )?),
         Format::Typst => Box::new(TypstDocument::open(path, &config.typst)?),
         Format::Pdf => Box::new(PdfDocument::open(path, &config.pdf)?),
