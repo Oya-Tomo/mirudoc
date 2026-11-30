@@ -5,7 +5,7 @@ use mirudoc::config::{Appearance, MarkdownConfig, PdfConfig, TypstConfig};
 use mirudoc::document::markdown::MarkdownDocument;
 use mirudoc::document::pdf::PdfDocument;
 use mirudoc::document::typst::TypstDocument;
-use mirudoc::document::{Canvas, CellSize, Document, Sheet, Zoom};
+use mirudoc::document::{Canvas, CellSize, Document, Sheet, SheetPoint, Zoom};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -351,4 +351,148 @@ fn broken_and_missing_images_compile() {
         fixture("also-missing.png").display(),
     );
     assert!(!render_markdown("images", &markdown).is_empty());
+}
+
+fn ink_bands(document: &dyn Document, sheets: &[Sheet]) -> Vec<SheetPoint> {
+    let rows: Vec<(usize, u32, bool)> = sheets
+        .iter()
+        .enumerate()
+        .flat_map(|(index, _)| {
+            let image = document.paint(index);
+            let background = *image.get_pixel(0, 0);
+            (0..image.height())
+                .map(|y| {
+                    let inked = (0..image.width()).any(|x| *image.get_pixel(x, y) != background);
+                    (index, y, inked)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut bands = Vec::new();
+    let mut start = None;
+    for (position, &(_, _, inked)) in rows.iter().enumerate() {
+        match (inked, start) {
+            (true, None) => start = Some(position),
+            (false, Some(first)) => {
+                bands.push((first + position - 1) / 2);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(first) = start {
+        bands.push((first + rows.len() - 1) / 2);
+    }
+    bands
+        .into_iter()
+        .map(|middle| {
+            let (sheet, y, _) = rows[middle];
+            SheetPoint {
+                sheet,
+                fraction: (f64::from(y) + 0.5) / f64::from(sheets[sheet].size.height),
+            }
+        })
+        .collect()
+}
+
+fn copy_document() -> (String, Vec<Option<String>>) {
+    let mut markdown = String::from(
+        "### Third level heading\n\n\
+         A single line paragraph.\n\n\
+         ```text\ncode line one\ncode line two\n```\n\n\
+         | left | right |\n|------|-------|\n| 1    | 2     |\n\n\
+         > A quoted line.\n\n\
+         - parent item\n  - child one\n  - child two\n- sibling item\n\n\
+         $$x^2 + y^2 = z^2$$\n\n\
+         ![pixel](pixel.png)\n\n\
+         Paragraph with a note.[^n]\n\n",
+    );
+    let mut expected: Vec<Option<String>> = [
+        "### Third level heading",
+        "A single line paragraph.",
+        "```text\ncode line one\ncode line two\n```",
+        "| left | right |\n|------|-------|\n| 1    | 2     |",
+        "> A quoted line.",
+        "- parent item\n  - child one\n  - child two",
+        "- child one",
+        "- child two",
+        "- sibling item",
+        "$$x^2 + y^2 = z^2$$",
+        "![pixel](pixel.png)",
+        "Paragraph with a note.[^n]",
+    ]
+    .into_iter()
+    .map(|unit| Some(unit.to_owned()))
+    .collect();
+    for index in 0..40 {
+        let paragraph = format!("Paragraph number {index}.");
+        markdown.push_str(&format!("{paragraph}\n\n"));
+        expected.push(Some(paragraph));
+    }
+    markdown.push_str("[^n]: The footnote text.\n");
+    expected.extend([None, None]);
+    (markdown, expected)
+}
+
+#[test]
+fn clicking_a_unit_excerpts_its_markdown_source() {
+    let dir = scratch_dir("excerpt");
+    let path = dir.join("document.md");
+    let (markdown, expected) = copy_document();
+    fs::write(&path, &markdown).expect("the temp dir is writable");
+    fs::copy(fixture("pixel.png"), dir.join("pixel.png")).expect("the fixture exists");
+    let mut document = open_markdown(&path, "github-light");
+    document.refresh().expect("the file is readable");
+    for width in [800, 560] {
+        let sheets = arrange(&mut document, canvas(width, 100));
+        assert!(sheets.len() >= 2, "{} sheets", sheets.len());
+        let points = ink_bands(&document, &sheets);
+        let excerpts: Vec<Option<String>> = points
+            .iter()
+            .map(|&point| document.excerpt(point))
+            .collect();
+        assert_eq!(excerpts, expected, "width {width}: {points:?}");
+        assert!(points.iter().any(|point| point.sheet > 0));
+        let top = SheetPoint {
+            sheet: 0,
+            fraction: 0.0,
+        };
+        assert_eq!(document.excerpt(top), None);
+        let outside = [
+            SheetPoint {
+                sheet: 0,
+                fraction: 1.0,
+            },
+            SheetPoint {
+                sheet: 0,
+                fraction: -0.1,
+            },
+            SheetPoint {
+                sheet: sheets.len(),
+                fraction: 0.5,
+            },
+        ];
+        for point in outside {
+            assert_eq!(document.excerpt(point), None, "{point:?}");
+        }
+    }
+    fs::remove_dir_all(&dir).expect("the temp dir was just created");
+}
+
+#[test]
+fn typst_and_pdf_documents_have_no_source_to_excerpt() {
+    let point = SheetPoint {
+        sheet: 0,
+        fraction: 0.5,
+    };
+    let mut typst =
+        TypstDocument::open(&fixture("hello.typ"), &typst_config()).expect("the fixture exists");
+    typst.refresh().expect("the fixture is valid");
+    arrange(&mut typst, canvas(800, 100));
+    assert_eq!(typst.excerpt(point), None);
+    let mut pdf = PdfDocument::open(&fixture("hello.pdf"), &PdfConfig::default())
+        .expect("the fixture exists");
+    pdf.refresh().expect("the fixture is valid");
+    arrange(&mut pdf, canvas(800, 100));
+    assert_eq!(pdf.excerpt(point), None);
 }

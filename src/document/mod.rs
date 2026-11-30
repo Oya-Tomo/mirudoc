@@ -77,6 +77,12 @@ impl Sheet {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SheetPoint {
+    pub sheet: usize,
+    pub fraction: f64,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub warnings: usize,
@@ -92,6 +98,10 @@ pub trait Document: Send {
     fn arrange(&mut self, canvas: Canvas) -> Result<&[Sheet], Failure>;
     fn paint(&self, sheet: usize) -> RgbaImage;
     fn watched(&mut self) -> Vec<PathBuf>;
+    fn excerpt(&self, at: SheetPoint) -> Option<String> {
+        let _ = at;
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

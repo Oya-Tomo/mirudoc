@@ -81,6 +81,8 @@ Markdown is laid out to the width of the terminal, so resizing the terminal rewr
 
 The mouse wheel scrolls as well.
 
+In a Markdown document, click a block to copy its Markdown source to the clipboard. A block is a paragraph, heading, code block, table, quote, or list item; a list item is copied together with the items nested under it. The status line shows how many lines were copied. Copying uses the terminal's clipboard support (OSC 52), so it also works over SSH; inside tmux it needs `set -g set-clipboard on`.
+
 For Typst and PDF, a page at 100% zoom is exactly as wide as the terminal, and 100% is the maximum. For Markdown, 100% shows text at about the size of the terminal's own text, and zooming changes the text size.
 
 ## Configuration

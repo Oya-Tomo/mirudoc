@@ -38,6 +38,7 @@ impl Widget for &App {
             zoom: self.zoom,
             protocol: self.setup.protocol,
             health: &self.health,
+            notice: self.notice.as_deref(),
         }
         .render(status_area, buf);
     }
@@ -88,6 +89,7 @@ struct StatusLine<'a> {
     zoom: Zoom,
     protocol: ProtocolType,
     health: &'a Health,
+    notice: Option<&'a str>,
 }
 
 impl Widget for StatusLine<'_> {
@@ -106,11 +108,14 @@ impl Widget for StatusLine<'_> {
             self.protocol,
         ))
         .reversed();
-        let health = match self.health {
-            Health::Loading => Line::from("loading…").dim(),
-            Health::Ready { warnings: 0 } => Line::from("ok").green(),
-            Health::Ready { warnings } => Line::from(format!("{warnings} warnings")).yellow(),
-            Health::Broken(message) => Line::from(message.as_str()).red(),
+        let health = match (self.notice, self.health) {
+            (Some(notice), _) => Line::from(notice),
+            (None, Health::Loading) => Line::from("loading…").dim(),
+            (None, Health::Ready { warnings: 0 }) => Line::from("ok").green(),
+            (None, Health::Ready { warnings }) => {
+                Line::from(format!("{warnings} warnings")).yellow()
+            }
+            (None, Health::Broken(message)) => Line::from(message.as_str()).red(),
         };
         let info_width = u16::try_from(info.width()).unwrap_or(u16::MAX);
         let [info_area, health_area] =

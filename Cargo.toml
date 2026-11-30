@@ -7,6 +7,7 @@ description = "Terminal previewer for Markdown, Typst, and PDF documents"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
+crossterm = { version = "0.29", features = ["osc52"] }
 hayro = "0.7"            # must resolve to the same version typst uses
 image = { version = "0.25", default-features = false }
 percent-encoding = "2"

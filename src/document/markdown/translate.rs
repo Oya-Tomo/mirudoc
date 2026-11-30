@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::mem;
+use std::ops::Range;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -17,6 +18,7 @@ pub struct Syntax {
 pub struct Translation {
     pub typst: String,
     pub formulas: Vec<Formula>,
+    pub blocks: Vec<Range<usize>>,
 }
 
 pub fn translate(
@@ -41,6 +43,7 @@ struct Translator<'a> {
     html: Option<String>,
     alt: Option<(String, String, usize)>,
     formulas: Vec<Formula>,
+    blocks: Vec<Range<usize>>,
 }
 
 impl<'a> Translator<'a> {
@@ -76,13 +79,43 @@ impl<'a> Translator<'a> {
             html: None,
             alt: None,
             formulas: Vec::new(),
+            blocks: Vec::new(),
         }
     }
 
     fn run(mut self) -> Translation {
-        for event in Parser::new_ext(self.markdown, self.options) {
+        for (event, range) in Parser::new_ext(self.markdown, self.options).into_offset_iter() {
+            let unit = self.alt.is_none()
+                && match &event {
+                    Event::Start(Tag::Item) => {
+                        self.items.iter().filter(|&&item| !item).count() == self.lists.len()
+                    }
+                    Event::Start(Tag::List(_) | Tag::FootnoteDefinition(_)) => false,
+                    Event::Start(_) | Event::Rule => self.items.is_empty(),
+                    _ => false,
+                };
+            let marker = format!("#metadata({})<mirudoc-block>", self.blocks.len());
+            let item = matches!(event, Event::Start(Tag::Item));
+            if unit {
+                let start = match event {
+                    Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => self.markdown
+                        [..range.start]
+                        .rfind('\n')
+                        .map_or(0, |newline| newline + 1),
+                    _ => range.start,
+                };
+                self.blocks.push(start..range.end);
+                if !item {
+                    self.output.push_str(&marker);
+                }
+            }
             match event {
-                Event::Start(tag) => self.start(tag),
+                Event::Start(tag) => {
+                    self.start(tag);
+                    if unit && item {
+                        self.output.push_str(&marker);
+                    }
+                }
                 Event::End(tag) => self.end(tag),
                 Event::Text(text) => self.text(&text),
                 Event::Code(code) => {
@@ -120,9 +153,12 @@ impl<'a> Translator<'a> {
                 Event::TaskListMarker(checked) => self.text(if checked { "☑ " } else { "☐ " }),
             }
         }
+        self.output
+            .push_str(&format!("#metadata({})<mirudoc-block>", self.blocks.len()));
         Translation {
             typst: self.definitions + &self.output,
             formulas: self.formulas,
+            blocks: self.blocks,
         }
     }
 
@@ -438,10 +474,38 @@ mod tests {
     }
 
     fn convert_with(markdown: &str, syntax: Syntax) -> String {
-        translate(markdown, syntax, &mut |destination| {
+        let typst = translate(markdown, syntax, &mut |destination| {
             (destination == "ok.png").then(|| "images/0.png".to_owned())
         })
-        .typst
+        .typst;
+        unmarked(&typst)
+    }
+
+    fn unmarked(typst: &str) -> String {
+        let mut rest = typst;
+        let mut output = String::new();
+        while let Some(start) = rest.find("#metadata(") {
+            output.push_str(&rest[..start]);
+            let end = rest[start..]
+                .find(")<mirudoc-block>")
+                .expect("every marker is labelled");
+            rest = &rest[start + end + ")<mirudoc-block>".len()..];
+        }
+        output + rest
+    }
+
+    fn markers(typst: &str) -> Vec<(usize, &str)> {
+        typst
+            .match_indices("#metadata(")
+            .map(|(start, _)| {
+                let tail = &typst[start + "#metadata(".len()..];
+                let end = tail
+                    .find(")<mirudoc-block>")
+                    .expect("every marker is labelled");
+                let number = tail[..end].parse().expect("markers are numbered");
+                (number, &tail[end + ")<mirudoc-block>".len()..])
+            })
+            .collect()
     }
 
     fn convert(markdown: &str) -> String {
@@ -561,7 +625,7 @@ mod tests {
             &mut |_| None,
         );
         assert_eq!(
-            translation.typst,
+            unmarked(&translation.typst),
             "#mirudoc-formula-0;#\" and \";#mirudoc-formula-1;#\" \";\
              #missing-picture(\"$b$\", \"gone.png\");\n\n"
         );
@@ -623,5 +687,112 @@ mod tests {
             convert("a<br>b <img src=\"ok.png\"> c\n"),
             "#\"a\";#linebreak();#\"b \";#picture(\"images/0.png\", alt: \"\");#\" c\";\n\n"
         );
+    }
+
+    #[test]
+    fn blocks_cover_the_source_of_each_unit() {
+        let markdown = "# Title\n\nPara one\ncontinues.\n\n```rust\nfn main() {}\n```\n\n\
+                        | a | b |\n|---|---|\n| 1 | 2 |\n\n> quoted\n>\n> - inner\n\n\
+                        - parent\n  - child\n- [ ] task\n\nText[^n]\n\n[^n]: note\n\n---\n\n\
+                        <div>\nhtml\n</div>\n\n$$\nx^2\n$$\n";
+        let translation = translate(markdown, all(), &mut |_| None);
+        let units: Vec<&str> = translation
+            .blocks
+            .iter()
+            .map(|range| markdown[range.clone()].trim_end_matches('\n'))
+            .collect();
+        assert_eq!(
+            units,
+            [
+                "# Title",
+                "Para one\ncontinues.",
+                "```rust\nfn main() {}\n```",
+                "| a | b |\n|---|---|\n| 1 | 2 |",
+                "> quoted\n>\n> - inner",
+                "- parent\n  - child",
+                "- child",
+                "- [ ] task",
+                "Text[^n]",
+                "---",
+                "<div>\nhtml\n</div>",
+                "$$\nx^2\n$$",
+            ]
+        );
+        let markers = markers(&translation.typst);
+        assert_eq!(markers.len(), translation.blocks.len() + 1);
+        assert!(
+            markers
+                .iter()
+                .enumerate()
+                .all(|(index, &(number, _))| index == number),
+            "{markers:?}"
+        );
+        let definition = translation
+            .typst
+            .split("#let mirudoc-footnote-0 = [")
+            .nth(1)
+            .and_then(|rest| rest.split("];\n").next())
+            .expect("the footnote is defined");
+        assert!(!definition.contains("#metadata("), "{definition}");
+        assert!(
+            translation.typst.contains("\n#list(["),
+            "{}",
+            translation.typst
+        );
+    }
+
+    #[test]
+    fn markers_go_first_in_list_items_and_are_never_followed_by_text() {
+        let translation = translate("- a\n  - b\n", all(), &mut |_| None);
+        assert_eq!(
+            translation.typst,
+            "\n#list([#metadata(0)<mirudoc-block>#\"a\";\n\
+             #list([#metadata(1)<mirudoc-block>#\"b\";], );\n], );\n\
+             #metadata(2)<mirudoc-block>"
+        );
+        let markdown = "# H\n\npara *em* `c`\n\n- \n- x\n\n1. y\n\n```\nz\n```\n\n\
+                        <img src=\"a.png\">\n\n> q\n\n---\n\n| a |\n|---|\n\n$x$ ![i](a.png)\n";
+        let typst = translate(markdown, all(), &mut |_| None).typst;
+        for (number, rest) in markers(&typst) {
+            assert!(
+                rest.is_empty() || rest.starts_with(['#', '\n', ']']),
+                "marker {number} is followed by {rest:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn units_inside_quotes_and_footnotes_are_not_split() {
+        let markdown = "> - a\n>   - b\n\n[^n]: - c\n";
+        let translation = translate(markdown, all(), &mut |_| None);
+        let units: Vec<&str> = translation
+            .blocks
+            .iter()
+            .map(|range| markdown[range.clone()].trim_end_matches('\n'))
+            .collect();
+        assert_eq!(units, ["> - a\n>   - b"]);
+    }
+
+    #[test]
+    fn indented_code_blocks_keep_the_indentation_of_their_first_line() {
+        let markdown = "Text\n\n    first\n    second\n\n- item\n  - nested\n";
+        let translation = translate(markdown, all(), &mut |_| None);
+        let units: Vec<&str> = translation
+            .blocks
+            .iter()
+            .map(|range| markdown[range.clone()].trim_end_matches('\n'))
+            .collect();
+        assert_eq!(
+            units,
+            [
+                "Text",
+                "    first\n    second",
+                "- item\n  - nested",
+                "- nested"
+            ]
+        );
+        let first = translate("    only\n", all(), &mut |_| None);
+        assert_eq!(first.blocks.first(), Some(&(0..9)));
+        assert_eq!(first.blocks.len(), 1);
     }
 }

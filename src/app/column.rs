@@ -1,15 +1,11 @@
 use std::ops::Range;
 
+use crate::document::SheetPoint;
+
 #[derive(Debug, Default)]
 pub struct Column {
     tops: Vec<u32>,
     heights: Vec<u16>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Position {
-    pub sheet: usize,
-    pub fraction: f64,
 }
 
 impl Column {
@@ -65,20 +61,20 @@ impl Column {
         start..end
     }
 
-    pub fn position(&self, row: u32) -> Option<Position> {
+    pub fn position(&self, row: f64) -> Option<SheetPoint> {
         if self.is_empty() {
             return None;
         }
-        let sheet = self.sheet_at(row);
-        let offset = f64::from(row - self.tops[sheet]);
+        let sheet = self.sheet_at(row as u32);
+        let offset = row - f64::from(self.tops[sheet]);
         let height = f64::from(self.heights[sheet].max(1));
-        Some(Position {
+        Some(SheetPoint {
             sheet,
             fraction: offset / height,
         })
     }
 
-    pub fn row(&self, position: Position) -> u32 {
+    pub fn row(&self, position: SheetPoint) -> u32 {
         let Some(last) = self.len().checked_sub(1) else {
             return 0;
         };
@@ -133,12 +129,14 @@ mod tests {
     fn position_and_row_round_trip() {
         let column = column();
         for row in [0, 5, 11, 21, 33] {
-            let position = column.position(row).expect("the column has sheets");
+            let position = column
+                .position(f64::from(row))
+                .expect("the column has sheets");
             assert_eq!(column.row(position), row);
         }
-        assert_eq!(Column::default().position(0), None);
+        assert_eq!(Column::default().position(0.0), None);
         assert_eq!(
-            Column::default().row(Position {
+            Column::default().row(SheetPoint {
                 sheet: 1,
                 fraction: 0.5
             }),
@@ -148,10 +146,10 @@ mod tests {
 
     #[test]
     fn position_follows_height_changes() {
-        let position = column().position(21).expect("the column has sheets");
+        let position = column().position(21.0).expect("the column has sheets");
         assert_eq!(
             position,
-            Position {
+            SheetPoint {
                 sheet: 1,
                 fraction: 0.5
             }
@@ -160,5 +158,27 @@ mod tests {
         assert_eq!(taller.row(position), 21 + 20);
         let fewer = Column::new([10], 1);
         assert_eq!(fewer.row(position), 5);
+    }
+
+    #[test]
+    fn a_fractional_row_lands_inside_its_sheet() {
+        let column = column();
+        assert_eq!(
+            column.position(11.5),
+            Some(SheetPoint {
+                sheet: 1,
+                fraction: 0.025
+            })
+        );
+        assert_eq!(
+            column.position(9.5),
+            Some(SheetPoint {
+                sheet: 0,
+                fraction: 0.95
+            })
+        );
+        let gap = column.position(10.5).expect("the column has sheets");
+        assert_eq!(gap.sheet, 0);
+        assert!(gap.fraction >= 1.0);
     }
 }

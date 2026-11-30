@@ -2,7 +2,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::mem;
 
+use typst::foundations::{Label, Selector};
+use typst::introspection::Introspector;
 use typst::layout::{Abs, Frame, FrameItem, Point, Size};
+use typst::utils::PicoStr;
 use typst_layout::{Page, PagedDocument};
 
 pub fn split(document: &PagedDocument, height: Abs) -> Vec<Page> {
@@ -20,6 +23,26 @@ pub fn split(document: &PagedDocument, height: Abs) -> Vec<Page> {
                 }
             })
         })
+        .collect()
+}
+
+pub fn marks(document: &PagedDocument) -> Vec<f64> {
+    let label = Label::new(PicoStr::intern("mirudoc-block")).expect("the label name is not empty");
+    let tops: Vec<f64> = document
+        .pages()
+        .iter()
+        .scan(0.0, |next, page| {
+            let top = *next;
+            *next += page.frame.height().to_pt();
+            Some(top)
+        })
+        .collect();
+    let introspector = document.introspector();
+    introspector
+        .query(&Selector::Label(label))
+        .iter()
+        .filter_map(|mark| introspector.position(mark.location()?))
+        .map(|position| tops[position.page.get() - 1] + position.point.y.to_pt())
         .collect()
 }
 

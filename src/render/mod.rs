@@ -14,7 +14,7 @@ use ratatui_image::picker::Picker;
 use ratatui_image::sliced::SlicedProtocol;
 
 use crate::config::ViewerConfig;
-use crate::document::{Canvas, Document, Failure, Fingerprint, Loaded, Sheet};
+use crate::document::{Canvas, Document, Failure, Fingerprint, Loaded, Sheet, SheetPoint};
 
 pub use cache::SheetCache;
 
@@ -22,12 +22,14 @@ pub enum Command {
     Refresh,
     Arrange(Canvas),
     Show(Window),
+    Excerpt(SheetPoint),
 }
 
 pub enum Update {
     Arranged(Vec<Sheet>),
     Painted,
     Health(Health),
+    Excerpt(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +119,9 @@ impl Renderer {
     }
 
     fn apply(&mut self, batch: Batch) {
+        if let Some(text) = batch.excerpt.and_then(|at| self.document.excerpt(at)) {
+            (self.notify)(Update::Excerpt(text));
+        }
         let canvas_changed = batch
             .canvas
             .is_some_and(|canvas| self.canvas != Some(canvas));
@@ -205,6 +210,7 @@ struct Batch {
     refresh: bool,
     canvas: Option<Canvas>,
     window: Option<Window>,
+    excerpt: Option<SheetPoint>,
 }
 
 impl Batch {
@@ -220,6 +226,10 @@ impl Batch {
             },
             Command::Show(window) => Self {
                 window: Some(window),
+                ..batch
+            },
+            Command::Excerpt(at) => Self {
+                excerpt: Some(at),
                 ..batch
             },
         })
@@ -244,6 +254,10 @@ mod tests {
             },
             zoom: Zoom(100),
         }
+    }
+
+    fn point(sheet: usize, fraction: f64) -> SheetPoint {
+        SheetPoint { sheet, fraction }
     }
 
     #[test]
@@ -274,20 +288,24 @@ mod tests {
             [
                 Command::Arrange(canvas(100)),
                 Command::Show(Window::default()),
+                Command::Excerpt(point(0, 0.25)),
                 Command::Refresh,
                 Command::Arrange(canvas(200)),
                 Command::Show(window.clone()),
+                Command::Excerpt(point(2, 0.5)),
             ]
             .into_iter(),
         );
         assert!(batch.refresh);
         assert_eq!(batch.canvas, Some(canvas(200)));
         assert_eq!(batch.window, Some(window));
+        assert_eq!(batch.excerpt, Some(point(2, 0.5)));
 
         let empty = Batch::collect(std::iter::empty());
         assert!(!empty.refresh);
         assert_eq!(empty.canvas, None);
         assert_eq!(empty.window, None);
+        assert_eq!(empty.excerpt, None);
     }
 
     #[test]

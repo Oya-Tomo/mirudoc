@@ -5,6 +5,7 @@ mod theme;
 mod translate;
 
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ::typst::foundations::Bytes;
@@ -20,7 +21,9 @@ use crate::document::markdown::images::Images;
 use crate::document::markdown::math::Formulas;
 use crate::document::markdown::theme::Theme;
 use crate::document::markdown::translate::{Syntax, string, translate};
-use crate::document::{Canvas, Document, Failure, Fingerprint, Loaded, PixelSize, Sheet};
+use crate::document::{
+    Canvas, Document, Failure, Fingerprint, Loaded, PixelSize, Sheet, SheetPoint,
+};
 use crate::typeset::{Attachment, Manuscript, Typesetter};
 
 pub struct MarkdownDocument {
@@ -29,8 +32,14 @@ pub struct MarkdownDocument {
     theme: Theme,
     typesetter: Typesetter,
     formulas: Formulas,
-    content: Option<(String, Images)>,
-    arranged: Option<(Layout, Vec<Page>, Vec<Sheet>)>,
+    source: Option<String>,
+    body: String,
+    blocks: Vec<Range<usize>>,
+    images: Images,
+    layout: Option<Layout>,
+    pages: Vec<Page>,
+    sheets: Vec<Sheet>,
+    marks: Vec<f64>,
     changed: bool,
 }
 
@@ -53,14 +62,21 @@ impl MarkdownDocument {
             config::directory().as_deref(),
         )?;
         let typesetter = Typesetter::for_manuscript(directory, typst)?;
+        let images = Images::new(directory);
         Ok(Self {
             path,
             config: config.clone(),
             theme,
             typesetter,
             formulas: Formulas::new(),
-            content: None,
-            arranged: None,
+            source: None,
+            body: String::new(),
+            blocks: Vec::new(),
+            images,
+            layout: None,
+            pages: Vec::new(),
+            sheets: Vec::new(),
+            marks: Vec::new(),
             changed: false,
         })
     }
@@ -86,29 +102,26 @@ impl Document for MarkdownDocument {
         let translation = translate(&markdown, syntax, &mut |destination| {
             images.attach(destination)
         });
-        let body = self
+        self.body = self
             .formulas
             .definitions(&translation.formulas, &mut self.typesetter)
             + &translation.typst;
-        self.content = Some((body, images));
+        self.blocks = translation.blocks;
+        self.images = images;
+        self.source = Some(markdown);
         self.changed = true;
         Ok(Loaded { warnings: 0 })
     }
 
     fn arrange(&mut self, canvas: Canvas) -> Result<&[Sheet], Failure> {
         let layout = Layout::new(canvas, &self.config);
-        let Some((body, images)) = &self.content else {
+        if self.source.is_none() {
             return Ok(&[]);
-        };
-        let current = !self.changed
-            && self
-                .arranged
-                .as_ref()
-                .is_some_and(|(arranged, _, _)| *arranged == layout);
-        if !current {
+        }
+        if self.changed || self.layout != Some(layout) {
             self.typesetter.set_manuscript(manuscript(
-                body,
-                images,
+                &self.body,
+                &self.images,
                 &self.theme,
                 &self.config,
                 &layout,
@@ -118,8 +131,9 @@ impl Document for MarkdownDocument {
                 .compile()
                 .map_err(|message| Failure { message })?;
             let height = Abs::pt(f64::from(layout.sheet_height_px) / layout.density);
-            let pages = sheets::split(&typeset.document, height);
-            let sheets = pages
+            self.pages = sheets::split(&typeset.document, height);
+            self.sheets = self
+                .pages
                 .iter()
                 .map(|page| {
                     let height = (page.frame.height().to_pt() * layout.density)
@@ -135,27 +149,24 @@ impl Document for MarkdownDocument {
                     }
                 })
                 .collect();
-            self.arranged = Some((layout, pages, sheets));
+            self.marks = sheets::marks(&typeset.document);
+            self.layout = Some(layout);
             self.changed = false;
         }
-        Ok(self
-            .arranged
-            .as_ref()
-            .map(|(_, _, sheets)| &sheets[..])
-            .unwrap_or_default())
+        Ok(&self.sheets)
     }
 
     fn paint(&self, sheet: usize) -> RgbaImage {
-        let (layout, pages, sheets) = self
-            .arranged
+        let layout = self
+            .layout
             .as_ref()
             .expect("sheets exist only after a successful arrangement");
-        let size = sheets[sheet].size;
+        let size = self.sheets[sheet].size;
         let options = RenderOptions {
             pixel_per_pt: Scalar::new(layout.density),
             render_bleed: false,
         };
-        let pixmap = typst_render::render(&pages[sheet], &options);
+        let pixmap = typst_render::render(&self.pages[sheet], &options);
         let rendered =
             RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take_demultiplied())
                 .expect("a pixmap holds width * height RGBA pixels");
@@ -167,15 +178,31 @@ impl Document for MarkdownDocument {
     }
 
     fn watched(&mut self) -> Vec<PathBuf> {
-        let images = self
-            .content
-            .as_ref()
-            .map(|(_, images)| images.files())
-            .unwrap_or_default();
         [self.path.clone()]
             .into_iter()
-            .chain(images.iter().cloned())
+            .chain(self.images.files().iter().cloned())
             .collect()
+    }
+
+    fn excerpt(&self, at: SheetPoint) -> Option<String> {
+        let source = self.source.as_ref()?;
+        let page = self.pages.get(at.sheet)?;
+        if !(0.0..1.0).contains(&at.fraction) {
+            return None;
+        }
+        let height = self.pages[..at.sheet]
+            .iter()
+            .map(|page| page.frame.height().to_pt())
+            .sum::<f64>()
+            + at.fraction * page.frame.height().to_pt();
+        let (index, _) = self
+            .marks
+            .iter()
+            .enumerate()
+            .filter(|&(_, &mark)| mark <= height)
+            .max_by(|(_, upper), (_, lower)| upper.total_cmp(lower))?;
+        let range = self.blocks.get(index)?.clone();
+        Some(source.get(range)?.trim_end_matches(['\n', '\r']).to_owned())
     }
 }
 

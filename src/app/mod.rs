@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
+use ratatui::crossterm::clipboard::CopyToClipboard;
 use ratatui::crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::crossterm::execute;
 use ratatui::layout::Rect;
 use ratatui::{DefaultTerminal, Frame};
 use ratatui_image::picker::ProtocolType;
@@ -15,7 +17,7 @@ use ratatui_image::picker::ProtocolType;
 use crate::app::column::Column;
 use crate::app::viewport::Viewport;
 use crate::config::ViewerConfig;
-use crate::document::{Canvas, CellSize, Format, Sheet, Zoom};
+use crate::document::{Canvas, CellSize, Format, Sheet, SheetPoint, Zoom};
 use crate::event::{Event, EventHandler};
 use crate::render::{Command, Health, SheetCache, Update, Window};
 
@@ -44,6 +46,8 @@ pub struct App {
     canvas: Option<Canvas>,
     window: Window,
     exit: bool,
+    copy: Option<SheetPoint>,
+    notice: Option<String>,
 }
 
 impl App {
@@ -61,6 +65,8 @@ impl App {
             canvas: None,
             window: Window::default(),
             exit: false,
+            copy: None,
+            notice: None,
         }
     }
 
@@ -101,12 +107,14 @@ impl App {
     }
 
     fn handle_key_event(&mut self, key_event: KeyEvent) {
+        self.notice = None;
         if let Some(action) = self.setup.keymap.key_action(key_event) {
             self.update(action);
         }
     }
 
     fn handle_mouse_event(&mut self, mouse_event: MouseEvent) {
+        self.notice = None;
         if let Some(action) = self.setup.keymap.mouse_action(mouse_event) {
             self.update(action);
         }
@@ -124,7 +132,7 @@ impl App {
     fn handle_update(&mut self, update: Update) {
         match update {
             Update::Arranged(sheets) => {
-                let position = self.column.position(self.viewport.top);
+                let position = self.column.position(f64::from(self.viewport.top));
                 let heights = sheets.iter().map(|sheet| sheet.rows(self.setup.cell));
                 self.column = Column::new(heights, self.setup.sheet_gap);
                 self.sheets = sheets;
@@ -133,6 +141,17 @@ impl App {
             }
             Update::Painted => {}
             Update::Health(health) => self.health = health,
+            Update::Excerpt(text) => {
+                let notice =
+                    match execute!(std::io::stdout(), CopyToClipboard::to_clipboard_from(&text)) {
+                        Ok(()) => match text.lines().count() {
+                            1 => "copied 1 line".to_owned(),
+                            lines => format!("copied {lines} lines"),
+                        },
+                        Err(err) => format!("cannot copy: {err}"),
+                    };
+                self.notice = Some(notice);
+            }
         }
     }
 
@@ -180,6 +199,14 @@ impl App {
             }
             Action::ZoomReset => self.zoom = config.zoom_within(config.zoom_default, ceiling),
             Action::Quit => self.exit = true,
+            Action::CopyAt { row } => {
+                if row < self.viewport.size.height {
+                    self.copy = self
+                        .column
+                        .position(f64::from(self.viewport.top) + f64::from(row) + 0.5)
+                        .filter(|point| point.fraction < 1.0);
+                }
+            }
         }
     }
 
@@ -209,6 +236,12 @@ impl App {
                 .send(Command::Show(window.clone()))
                 .map_err(stopped)?;
             self.window = window;
+        }
+        if let Some(at) = self.copy.take() {
+            self.setup
+                .renderer
+                .send(Command::Excerpt(at))
+                .map_err(stopped)?;
         }
         Ok(())
     }

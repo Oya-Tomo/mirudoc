@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use color_eyre::eyre::{Result, bail};
-use ratatui::crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 
 use crate::config::{KeyBinding, KeyConfig, ViewerConfig};
 
@@ -18,6 +18,7 @@ pub enum Action {
     ZoomOut,
     ZoomReset,
     Quit,
+    CopyAt { row: u16 },
 }
 
 pub struct Keymap {
@@ -71,6 +72,9 @@ impl Keymap {
         match mouse_event.kind {
             MouseEventKind::ScrollDown => Some(Action::ScrollLines(self.wheel_step)),
             MouseEventKind::ScrollUp => Some(Action::ScrollLines(-self.wheel_step)),
+            MouseEventKind::Down(MouseButton::Left) => Some(Action::CopyAt {
+                row: mouse_event.row,
+            }),
             _ => None,
         }
     }
@@ -192,5 +196,24 @@ mod tests {
             Some(Action::ScrollLines(-3))
         );
         assert_eq!(keymap.mouse_action(mouse(MouseEventKind::Moved)), None);
+    }
+
+    #[test]
+    fn a_left_click_copies_at_its_row() {
+        let keymap = Keymap::new(&KeyConfig::default(), &ViewerConfig::default())
+            .expect("the defaults do not conflict");
+        let click = MouseEvent {
+            row: 7,
+            ..mouse(MouseEventKind::Down(MouseButton::Left))
+        };
+        assert_eq!(keymap.mouse_action(click), Some(Action::CopyAt { row: 7 }));
+        for kind in [
+            MouseEventKind::Down(MouseButton::Right),
+            MouseEventKind::Down(MouseButton::Middle),
+            MouseEventKind::Up(MouseButton::Left),
+            MouseEventKind::Drag(MouseButton::Left),
+        ] {
+            assert_eq!(keymap.mouse_action(mouse(kind)), None);
+        }
     }
 }
